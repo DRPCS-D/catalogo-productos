@@ -89,7 +89,7 @@ Todas se llaman por `POST {SUPABASE_URL}/rest/v1/rpc/<nombre>` con la clave anon
 - **Fotos:** lista la carpeta de Google Drive con una service account (`service-account.json`, montada de solo lectura).
 - **Salida:** 4 catálogos JSON en `catalog_mode_cache` (cada uno solo se reescribe si cambió) + tablas normalizadas (upsert incremental con tablas temporales; antes TRUNCATE+INSERT de ~180k filas por hora) + `sync_log`.
 - **Programación:** cron cada hora en el minuto :05 (hora Paraguay), dentro del contenedor. Dura ~5–6 min.
-- **Protecciones** (desde 2026-11-10): `flock` (no se solapan corridas; si la anterior sigue, se salta y lo escribe), `timeout 45m`, `python -u` (log sin buffer), keepalives TCP y `lock_timeout 60 s` / `statement_timeout 10 min` en la escritura a Postgres.
+- **Protecciones** (desde 2026-11-10): `flock` (no se solapan corridas; si la anterior sigue, se salta y lo escribe), `timeout 45m`, `python -u` (log sin buffer), keepalives TCP y `lock_timeout 60 s` / `statement_timeout 10 min` / `idle_in_transaction_session_timeout 5 min` en la escritura a Postgres.
 - **Config:** `sync-server/.env` (solo en el servidor, chmod 600) con `SUPABASE_DB_URL` (pooler de sesión, puerto 5432). `entrypoint.sh` regenera el crontab al arrancar inyectando esas variables (cron no hereda el entorno).
 - **Logs:** `docker logs -t catalog-sync --tail 30`. Fin correcto: "SYNC OK". Las horas entre corchetes son hora de Paraguay (UTC-3); las del prefijo `-t` son UTC.
 - **Archivos:** `sync.py`, `entrypoint.sh`, `crontab`, `Dockerfile`, `docker-compose.yml`, `requirements.txt`, `README.md`.
@@ -138,6 +138,7 @@ insert into admin_secret (id, pin_hash) values (1, extensions.crypt('<PIN_ADMIN>
 
 | Fecha | Cambio |
 |---|---|
+| 2026-11-30 | `sync.py`: `idle_in_transaction_session_timeout = 5min` en la transacción de escritura. Motivo: el 28-29/11 hubo cortes de conexión y luego `lock timeout` sobre `products` (hasta ~10 h sin actualizar); causa probable, no confirmada: transacción abandonada reteniendo el lock. |
 | 2026-11-11 | `sync.py`: las 4 tablas normalizadas pasan de TRUNCATE+INSERT a **upsert incremental** (tabla temporal + `INSERT … ON CONFLICT DO UPDATE … WHERE … IS DISTINCT FROM` + borrado de lo que ya no viene). Motivo: la reescritura total dejaba mucho espacio muerto (la base nueva pasó de 72 a 87 MB en pocas horas con datos iguales). Lógica probada en Supabase con rollback: corrida sin cambios = 0 filas escritas; cambio, alta y baja de producto con hijos correctos. |
 | 2026-11-11 | **Migración a un proyecto nuevo de Supabase** (cuenta nueva, `catalogo-productos`, ref `hyjshnfeioabpqqlvmmt`, sa-east-1): esquema aplicado desde `supabase/schema.sql`, contraseñas/PIN fijados a mano, primera sincronización OK (base de 72 MB frente a 334 MB). `app.js`, `admin.html`, `pdf-service/server.js` y `API-productos-web.md` apuntan al nuevo; `sync-server/.env` con la nueva `SUPABASE_DB_URL`. App 1.41.0, `sw.js` v129. El proyecto viejo (`bjquqvjdwvbimsffpbmh`) queda como respaldo temporal. |
 | 2026-11-11 | Creado este manual y `supabase/schema.sql` / `supabase/seed-page_config.sql` extrayendo el esquema del proyecto original. |

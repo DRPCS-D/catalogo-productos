@@ -71,6 +71,10 @@ PG_CONNECT_KW = dict(
 )
 PG_LOCK_TIMEOUT      = "60s"    # esperar un lock más que esto = abortar
 PG_STATEMENT_TIMEOUT = "10min"  # una sentencia sola (el insert más grande dura segundos)
+# Si la red se corta a mitad de la escritura, el servidor puede quedar con la
+# transacción abierta reteniendo locks y bloquear los syncs siguientes. Con esto
+# la base la cierra sola.
+PG_IDLE_TX_TIMEOUT   = "5min"
 
 
 # ============================================================================
@@ -662,6 +666,7 @@ def write_to_supabase(grouped, api_ms, json_str=None):
                     # Límites solo para esta transacción (ver PG_CONNECT_KW)
                     cur.execute(f"SET LOCAL lock_timeout = '{PG_LOCK_TIMEOUT}'")
                     cur.execute(f"SET LOCAL statement_timeout = '{PG_STATEMENT_TIMEOUT}'")
+                    cur.execute(f"SET LOCAL idle_in_transaction_session_timeout = '{PG_IDLE_TX_TIMEOUT}'")
 
                     # Escritura incremental: solo se tocan las filas que
                     # cambiaron (antes: TRUNCATE + reinsertar ~180k filas
