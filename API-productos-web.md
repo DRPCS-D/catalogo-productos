@@ -90,7 +90,7 @@ https://lh3.googleusercontent.com/d/{imgId}=w{ancho}?v={imgV}
 
 ## Qué no incluye
 
-- Precios mayoristas (Mayorista 1 y mayorista).
+- Precios mayoristas (Mayorista 1 y mayorista). El precio mayorista, solo de La Costa S.R.L. y On Brand & Trade, está en otra API con contraseña: ver `API-productos-mayorista.md`.
 - EAN (código de barras) de cada talle.
 - Fechas de última compra y última venta.
 - Productos de marcas o sucursales excluidas en la configuración.

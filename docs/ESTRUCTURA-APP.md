@@ -48,6 +48,7 @@ Extensiones: `pgcrypto`, `unaccent`, `uuid-ossp` (schema `extensions`). Sin tabl
 | `page_config` (PK `mode`) | 4 | Config por vista: título, `price_mode`, `sucursales`, `marcas_excluidas`, `promo_visible`, `locked`, `restrict_modal_sucursales`. | admin vía `save_page_config` | app (SELECT público) y `buscar_productos_retail` |
 | `products` / `product_colors` / `product_grades` / `product_stock` | ~12.7k / 16.6k / 51.8k / 99.4k | Datos normalizados (producto → color → talle → stock por sucursal). Se actualizan **cada hora de forma incremental**: solo se insertan/actualizan las filas nuevas o cambiadas y se borran las que ya no vienen (una transacción). | sync.py | `buscar_productos_retail` (agente n8n) |
 | `web_catalog` (PK `cod_fabrica`) | ~10.4k | Versión compacta **solo minorista** para la API pública paginada; columnas de búsqueda/orden + JSON `data`. | trigger `web_catalog_refresh` | `get_products_page`, `get_products_filters` |
+| `web_catalog_mayorista` (PK `cod_fabrica`) | ~3.6k | Igual que `web_catalog` pero con **precio mayorista** y el stock ya recortado a **LA COSTA S.R.L. + ON BRAND&TRADE** (constante `v_sucs` en `refresh_web_catalog_mayorista`). Solo productos con stock ahí. Se lee con contraseña. | trigger `web_catalog_mayorista_refresh` | `get_products_page_mayorista`, `get_products_filters_mayorista` |
 | `sync_log` | crece | Un registro por sincronización (estado, filas, tiempos, error). | sync.py | lectura pública |
 | `access_secret`, `access_secret_mode`, `admin_secret` | 1 / 1 / 1 | **Hashes bcrypt** de contraseñas de acceso y PIN. RLS sin políticas: solo vía funciones. | manual (ver §5) | funciones `SECURITY DEFINER` |
 
@@ -68,12 +69,17 @@ Todas se llaman por `POST {SUPABASE_URL}/rest/v1/rpc/<nombre>` con la clave anon
 | `get_products_page(p_page, p_size, p_search, p_marca, p_grupo, p_sucursal, p_sucursales[], p_excluir_subgrupos[])` | **sin contraseña** | API pública paginada (minorista). Ver `API-productos-web.md`. Orden: más vendido, nombre, cod_fabrica. |
 | `get_products_filters()` | sin contraseña | Marcas, grupos, subgrupos y sucursales disponibles. |
 | `buscar_productos_retail(...)` | pública | Búsqueda sobre tablas normalizadas con config de `minorista` (agente n8n). |
+| `get_products_page_mayorista(pw, p_page, p_size, p_search, p_marca, p_grupo, p_sucursales[], p_excluir_subgrupos[])` | **contraseña propia** (`access_secret_mode`, modo `api_mayorista`; distinta de la del catálogo) | API paginada con precio mayorista, solo La Costa + On Brand. Contraseña incorrecta → HTTP 403. Ver `API-productos-mayorista.md`. |
+| `get_products_filters_mayorista(pw)` | contraseña | Marcas, grupos, subgrupos y sucursales de esa API. |
+| `refresh_web_catalog_mayorista(p_data, p_updated)` / `trg_refresh_web_catalog_mayorista()` | interna (**sin** EXECUTE para anon/authenticated) | Upsert incremental de `web_catalog_mayorista` desde el catálogo `mayorista` (restringe stock a las 2 sucursales). |
 | `refresh_web_catalog(p_data, p_updated)` | interna | Upsert incremental de `web_catalog` + borrado de los que ya no están. |
 | `trg_refresh_web_catalog()` | interna | Trigger: llama a `refresh_web_catalog`. |
-| `catalog_mode_pw_ok_(p_mode, pw)` | interna | `general/mayorista/minorista` → `access_secret`; `mayorista1` → `access_secret_mode`. |
+| `catalog_mode_pw_ok_(p_mode, pw)` | interna | `general/mayorista/minorista` → `access_secret`; `mayorista1` y `api_mayorista` → `access_secret_mode` (una fila por modo). |
 | `_web_restrict(p_data, p_sucs[])` | interna | Filtra stock por sucursales en un producto de `web_catalog`. |
 
-**Trigger:** `web_catalog_refresh` en `catalog_mode_cache` (AFTER INSERT/UPDATE, solo `mode='minorista'`) → mantiene `web_catalog` sincronizada.
+**Trigger:** `web_catalog_refresh` en `catalog_mode_cache` (AFTER INSERT/UPDATE, solo `mode='minorista'`) → mantiene `web_catalog` sincronizada. Análogo: `web_catalog_mayorista_refresh` (solo `mode='mayorista'`) → `web_catalog_mayorista`.
+
+**Trampa de permisos:** Supabase concede EXECUTE a `anon`/`authenticated` por defecto en toda función nueva de `public`; `revoke ... from public` **no** lo quita. Las funciones internas hay que revocarlas de `anon, authenticated` de forma explícita y comprobarlo (`has_function_privilege('anon', oid, 'execute')`).
 
 ### 2.3 Seguridad
 - La clave **anon** es pública (está en `app.js`, `admin.html`, `pdf-service/server.js`). Lo que protege los datos es RLS + funciones con contraseña/PIN.
@@ -112,6 +118,9 @@ insert into access_secret_mode (mode, pw_hash) values ('mayorista1', extensions.
   on conflict (mode) do update set pw_hash = excluded.pw_hash, updated_at = now();
 insert into admin_secret (id, pin_hash) values (1, extensions.crypt('<PIN_ADMIN>', extensions.gen_salt('bf')))
   on conflict (id) do update set pin_hash = excluded.pin_hash, updated_at = now();
+-- Contraseña propia de la API mayorista (distinta de la del catálogo; se cambia sin afectar a la app):
+insert into access_secret_mode (mode, pw_hash) values ('api_mayorista', extensions.crypt('<CONTRASEÑA_API_MAYORISTA>', extensions.gen_salt('bf')))
+  on conflict (mode) do update set pw_hash = excluded.pw_hash, updated_at = now();
 ```
 
 ## 6. Checklist para mover la app a otro proyecto de Supabase
@@ -138,6 +147,7 @@ insert into admin_secret (id, pin_hash) values (1, extensions.crypt('<PIN_ADMIN>
 
 | Fecha | Cambio |
 |---|---|
+| 2026-12-02 | **API mayorista**: tabla `web_catalog_mayorista`, funciones `get_products_page_mayorista` / `get_products_filters_mayorista` (con contraseña de la vista `mayorista`), `refresh_web_catalog_mayorista` + trigger. Precio mayorista, stock solo La Costa + On Brand. Documento para el consumidor: `API-productos-mayorista.md`. Incidente durante la prueba: la función interna de refresh quedó ejecutable por `anon` (permiso por defecto de Supabase), una llamada de prueba con `p_data=[]` vació la tabla; se revocó de `anon, authenticated` y se recargó (3.565 filas). Comprobado: anon recibe 401 en las funciones internas. Mismo día: la API usa una **contraseña propia** (`access_secret_mode`, modo `api_mayorista`) y `catalog_mode_pw_ok_` acepta ese modo; la del catálogo ya no abre la API. La web nueva de La Costa (en Vercel) la llama desde una función de servidor para que la contraseña no llegue al navegador. Hasta que se cree la fila, la API rechaza todo. |
 | 2026-11-30 | `sync.py`: `idle_in_transaction_session_timeout = 5min` en la transacción de escritura. Motivo: el 28-29/11 hubo cortes de conexión y luego `lock timeout` sobre `products` (hasta ~10 h sin actualizar); causa probable, no confirmada: transacción abandonada reteniendo el lock. |
 | 2026-11-11 | `sync.py`: las 4 tablas normalizadas pasan de TRUNCATE+INSERT a **upsert incremental** (tabla temporal + `INSERT … ON CONFLICT DO UPDATE … WHERE … IS DISTINCT FROM` + borrado de lo que ya no viene). Motivo: la reescritura total dejaba mucho espacio muerto (la base nueva pasó de 72 a 87 MB en pocas horas con datos iguales). Lógica probada en Supabase con rollback: corrida sin cambios = 0 filas escritas; cambio, alta y baja de producto con hijos correctos. |
 | 2026-11-11 | **Migración a un proyecto nuevo de Supabase** (cuenta nueva, `catalogo-productos`, ref `hyjshnfeioabpqqlvmmt`, sa-east-1): esquema aplicado desde `supabase/schema.sql`, contraseñas/PIN fijados a mano, primera sincronización OK (base de 72 MB frente a 334 MB). `app.js`, `admin.html`, `pdf-service/server.js` y `API-productos-web.md` apuntan al nuevo; `sync-server/.env` con la nueva `SUPABASE_DB_URL`. App 1.41.0, `sw.js` v129. El proyecto viejo (`bjquqvjdwvbimsffpbmh`) queda como respaldo temporal. |

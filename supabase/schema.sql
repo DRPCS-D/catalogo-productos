@@ -230,8 +230,8 @@ AS $function$
   select case
     when p_mode in ('general', 'mayorista', 'minorista') then
       exists (select 1 from public.access_secret where id = 1 and pw_hash = crypt(pw, pw_hash))
-    when p_mode = 'mayorista1' then
-      exists (select 1 from public.access_secret_mode where mode = 'mayorista1' and pw_hash = crypt(pw, pw_hash))
+    when p_mode in ('mayorista1', 'api_mayorista') then
+      exists (select 1 from public.access_secret_mode where mode = p_mode and pw_hash = crypt(pw, pw_hash))
     else false
   end;
 $function$;
@@ -565,3 +565,205 @@ grant execute on function public.verify_admin_pin(text)                to anon, 
 -- Lectura directa de tablas por anon/authenticated: solo page_config y sync_log (ver políticas).
 grant select on public.page_config to anon, authenticated;
 grant select on public.sync_log    to anon, authenticated;
+
+
+-- ============================================================================
+-- API mayorista (con contraseña): precio mayorista, solo LA COSTA S.R.L. y
+-- ON BRAND&TRADE. Aplicada como migración "api_mayorista_web" el 2026-12-02.
+-- La alimenta el trigger sobre catalog_mode_cache (mode = 'mayorista'); el stock
+-- ya queda recortado a esas dos sucursales al guardarlo (constante v_sucs).
+-- ============================================================================
+create table if not exists public.web_catalog_mayorista (
+  cod_fabrica text not null primary key,
+  nm_produto text,
+  marca text,
+  grupo text,
+  q_mas_vendio integer,
+  search text not null default '',
+  data jsonb not null,
+  updated_at timestamptz not null default now(),
+  sucursales text[] not null default '{}',
+  subgrupo text generated always as (data ->> 'subgrupo') stored
+);
+create index if not exists web_catalog_mayorista_orden_idx on public.web_catalog_mayorista (q_mas_vendio desc nulls last, nm_produto);
+alter table public.web_catalog_mayorista enable row level security;
+
+CREATE OR REPLACE FUNCTION public.refresh_web_catalog_mayorista(p_data jsonb, p_updated timestamp with time zone)
+ RETURNS void
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions'
+AS $function$
+declare
+  v_sucs text[] := array['la costa s.r.l.', 'on brand&trade'];
+begin
+  with base as materialized (
+    select distinct on (e->>'codFabrica')
+      e->>'codFabrica' as cod_fabrica,
+      e->>'nmProduto'  as nm_produto,
+      e->>'marca'      as marca,
+      e->>'grupo'      as grupo,
+      nullif(e->>'qMasVendio','')::numeric::integer as q_mas_vendio,
+      unaccent(lower(coalesce(e->>'nmProduto','') || ' ' || coalesce(e->>'codFabrica','') || ' ' || coalesce(e->>'marca',''))) as search,
+      public._web_restrict(jsonb_build_object(
+        'id', e->'id',
+        'codFabrica', e->'codFabrica',
+        'nmProduto', e->'nmProduto',
+        'marca', e->'marca',
+        'grupo', e->'grupo',
+        'subgrupo', e->'subgrupo',
+        'colecao', e->'colecao',
+        'precioMayorista', e->'precioMayorista',
+        'precioMayoristaPromo', e->'precioMayoristaPromo',
+        'precioMayoristaPromoInicio', e->'precioMayoristaPromoInicio',
+        'precioMayoristaPromoValidade', e->'precioMayoristaPromoValidade',
+        'totalStock', e->'totalStock',
+        'colores', coalesce((
+          select jsonb_agg(jsonb_build_object(
+                   'color', c->'color', 'imagen', c->'imagen', 'imgId', c->'imgId',
+                   'imgV', c->'imgV', 'totalStock', c->'totalStock',
+                   'stock', coalesce((
+                      select jsonb_agg(jsonb_build_object('sucursal', s.suc, 'cantidad', s.q) order by s.suc)
+                      from (
+                        select st->>'sucursal' suc, sum(coalesce(nullif(st->>'cantidad','')::numeric,0))::int q
+                        from jsonb_array_elements(coalesce(c->'gradesArr','[]'::jsonb)) g,
+                             jsonb_array_elements(coalesce(g->'stock','[]'::jsonb)) st
+                        group by 1
+                        having sum(coalesce(nullif(st->>'cantidad','')::numeric,0)) > 0
+                      ) s
+                   ), '[]'::jsonb),
+                   'talles', coalesce((
+                      select jsonb_agg(jsonb_build_object(
+                               'talle', g.v->'grade',
+                               'totalStock', g.v->'totalStock',
+                               'stock', coalesce((
+                                  select jsonb_agg(jsonb_build_object('sucursal', st->>'sucursal', 'cantidad', st->'cantidad'))
+                                  from jsonb_array_elements(coalesce(g.v->'stock','[]'::jsonb)) st
+                                  where coalesce(nullif(st->>'cantidad','')::numeric,0) > 0
+                               ), '[]'::jsonb)
+                             ) order by g.ord)
+                      from jsonb_array_elements(coalesce(c->'gradesArr','[]'::jsonb)) with ordinality as g(v, ord)
+                   ), '[]'::jsonb)))
+          from jsonb_array_elements(coalesce(e->'colorsArr','[]'::jsonb)) c
+        ), '[]'::jsonb)
+      ), v_sucs) as data
+    from jsonb_array_elements(p_data) e
+    where e->>'codFabrica' is not null
+    order by e->>'codFabrica'
+  ), src as materialized (
+    select b.*,
+      array(select distinct s->>'sucursal'
+              from jsonb_array_elements(b.data->'colores') c, jsonb_array_elements(c->'stock') s) as sucursales
+    from base b
+    where jsonb_array_length(b.data->'colores') > 0
+  ),
+  upserted as (
+    insert into public.web_catalog_mayorista as w
+      (cod_fabrica, nm_produto, marca, grupo, q_mas_vendio, search, sucursales, data, updated_at)
+    select cod_fabrica, nm_produto, marca, grupo, q_mas_vendio, search, sucursales, data, p_updated
+    from src
+    on conflict (cod_fabrica) do update
+      set nm_produto = excluded.nm_produto, marca = excluded.marca, grupo = excluded.grupo,
+          q_mas_vendio = excluded.q_mas_vendio, search = excluded.search,
+          sucursales = excluded.sucursales, data = excluded.data, updated_at = excluded.updated_at
+      where (w.data, w.sucursales, w.search, w.q_mas_vendio, w.nm_produto, w.marca, w.grupo)
+            is distinct from
+            (excluded.data, excluded.sucursales, excluded.search, excluded.q_mas_vendio,
+             excluded.nm_produto, excluded.marca, excluded.grupo)
+    returning 1
+  )
+  delete from public.web_catalog_mayorista w
+  where not exists (select 1 from src s where s.cod_fabrica = w.cod_fabrica);
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.trg_refresh_web_catalog_mayorista()
+ RETURNS trigger
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public', 'extensions'
+AS $function$
+begin
+  perform public.refresh_web_catalog_mayorista(new.data, new.updated_at);
+  return null;
+end $function$;
+
+DROP TRIGGER IF EXISTS web_catalog_mayorista_refresh ON public.catalog_mode_cache;
+CREATE TRIGGER web_catalog_mayorista_refresh AFTER INSERT OR UPDATE ON public.catalog_mode_cache
+  FOR EACH ROW WHEN ((new.mode = 'mayorista'::text)) EXECUTE FUNCTION trg_refresh_web_catalog_mayorista();
+
+CREATE OR REPLACE FUNCTION public.get_products_filters_mayorista(pw text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+begin
+  if not public.catalog_mode_pw_ok_('api_mayorista', pw) then
+    raise exception 'Contraseña incorrecta' using errcode = '28000';
+  end if;
+  return jsonb_build_object(
+    'marcas',     coalesce((select jsonb_agg(m order by m) from (select distinct btrim(marca) m from public.web_catalog_mayorista where btrim(marca)<>'') s), '[]'::jsonb),
+    'grupos',     coalesce((select jsonb_agg(g order by g) from (select distinct btrim(grupo) g from public.web_catalog_mayorista where btrim(grupo)<>'') s), '[]'::jsonb),
+    'subgrupos',  coalesce((select jsonb_agg(g order by g) from (select distinct btrim(subgrupo) g from public.web_catalog_mayorista where btrim(subgrupo)<>'') s), '[]'::jsonb),
+    'sucursales', coalesce((select jsonb_agg(x order by x) from (select distinct btrim(x) x from public.web_catalog_mayorista, unnest(sucursales) x where btrim(x)<>'') s), '[]'::jsonb));
+end $function$;
+
+CREATE OR REPLACE FUNCTION public.get_products_page_mayorista(pw text, p_page integer DEFAULT 1, p_size integer DEFAULT 24, p_search text DEFAULT NULL::text, p_marca text DEFAULT NULL::text, p_grupo text DEFAULT NULL::text, p_sucursales text[] DEFAULT NULL::text[], p_excluir_subgrupos text[] DEFAULT NULL::text[])
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public', 'extensions'
+AS $function$
+declare
+  v_page int := greatest(coalesce(p_page,1),1);
+  v_size int := least(greatest(coalesce(p_size,24),1),100);
+  v_q text := unaccent(lower(trim(coalesce(p_search,''))));
+  v_terms text[] := array(select t from unnest(string_to_array(v_q,' ')) t where t <> '');
+  v_sucs text[] := array(
+    select distinct lower(btrim(x))
+    from unnest(coalesce(p_sucursales, '{}'::text[])) x
+    where btrim(x) <> '');
+  v_exc text[] := array(
+    select distinct lower(btrim(x)) from unnest(coalesce(p_excluir_subgrupos, '{}'::text[])) x where btrim(x) <> '');
+  v_total int; v_items jsonb; v_upd timestamptz;
+begin
+  if not public.catalog_mode_pw_ok_('api_mayorista', pw) then
+    raise exception 'Contraseña incorrecta' using errcode = '28000';
+  end if;
+
+  select count(*), max(updated_at) into v_total, v_upd
+  from public.web_catalog_mayorista w
+  where (p_marca is null or p_marca = '' or lower(btrim(w.marca)) = lower(btrim(p_marca)))
+    and (p_grupo is null or p_grupo = '' or lower(btrim(w.grupo)) = lower(btrim(p_grupo)))
+    and (cardinality(v_sucs) = 0 or exists (select 1 from unnest(w.sucursales) x where lower(btrim(x)) = any(v_sucs)))
+    and (cardinality(v_exc) = 0 or w.subgrupo is null or lower(btrim(w.subgrupo)) <> all(v_exc))
+    and not exists (select 1 from unnest(v_terms) t where position(t in w.search) = 0);
+
+  select coalesce(jsonb_agg(case when cardinality(v_sucs) > 0 then public._web_restrict(x.data, v_sucs) else x.data end order by x.rn), '[]'::jsonb)
+    into v_items
+  from (
+    select w.data, row_number() over (order by w.q_mas_vendio desc nulls last, w.nm_produto, w.cod_fabrica) rn
+    from public.web_catalog_mayorista w
+    where (p_marca is null or p_marca = '' or lower(btrim(w.marca)) = lower(btrim(p_marca)))
+      and (p_grupo is null or p_grupo = '' or lower(btrim(w.grupo)) = lower(btrim(p_grupo)))
+      and (cardinality(v_sucs) = 0 or exists (select 1 from unnest(w.sucursales) x where lower(btrim(x)) = any(v_sucs)))
+      and (cardinality(v_exc) = 0 or w.subgrupo is null or lower(btrim(w.subgrupo)) <> all(v_exc))
+      and not exists (select 1 from unnest(v_terms) t where position(t in w.search) = 0)
+    order by w.q_mas_vendio desc nulls last, w.nm_produto, w.cod_fabrica
+    limit v_size offset (v_page-1)*v_size
+  ) x;
+
+  return jsonb_build_object('page', v_page, 'size', v_size, 'total', v_total,
+    'total_pages', greatest(ceil(v_total::numeric / v_size)::int, 1),
+    'updated_at', v_upd, 'items', v_items);
+end $function$;
+
+-- Permisos. OJO: Supabase concede EXECUTE a anon/authenticated por defecto en funciones nuevas;
+-- "revoke ... from public" NO lo quita. Las internas hay que revocarlas de anon y authenticated
+-- explícitamente (si no, cualquiera con la clave pública podría vaciar la tabla).
+revoke all on function public.refresh_web_catalog_mayorista(jsonb,timestamptz) from public, anon, authenticated;
+revoke all on function public.trg_refresh_web_catalog_mayorista() from public, anon, authenticated;
+revoke all on function public.get_products_filters_mayorista(text) from public;
+revoke all on function public.get_products_page_mayorista(text,int,int,text,text,text,text[],text[]) from public;
+grant execute on function public.get_products_filters_mayorista(text) to anon, authenticated;
+grant execute on function public.get_products_page_mayorista(text,int,int,text,text,text,text[],text[]) to anon, authenticated;
