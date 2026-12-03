@@ -583,8 +583,10 @@ create table if not exists public.web_catalog_mayorista (
   data jsonb not null,
   updated_at timestamptz not null default now(),
   sucursales text[] not null default '{}',
-  subgrupo text generated always as (data ->> 'subgrupo') stored
+  subgrupo text generated always as (data ->> 'subgrupo') stored,
+  id bigint generated always as ((data ->> 'id')::bigint) stored
 );
+create index if not exists web_catalog_mayorista_id_idx on public.web_catalog_mayorista (id desc, cod_fabrica);
 create index if not exists web_catalog_mayorista_orden_idx on public.web_catalog_mayorista (q_mas_vendio desc nulls last, nm_produto);
 alter table public.web_catalog_mayorista enable row level security;
 
@@ -604,7 +606,7 @@ begin
       e->>'marca'      as marca,
       e->>'grupo'      as grupo,
       nullif(e->>'qMasVendio','')::numeric::integer as q_mas_vendio,
-      unaccent(lower(coalesce(e->>'nmProduto','') || ' ' || coalesce(e->>'codFabrica','') || ' ' || coalesce(e->>'marca',''))) as search,
+      unaccent(lower(coalesce(e->>'nmProduto','') || ' ' || coalesce(e->>'codFabrica','') || ' ' || coalesce(e->>'marca','') || ' ' || coalesce(btrim(e->>'subgrupo'),''))) as search,
       public._web_restrict(jsonb_build_object(
         'id', e->'id',
         'codFabrica', e->'codFabrica',
@@ -708,7 +710,7 @@ begin
     'sucursales', coalesce((select jsonb_agg(x order by x) from (select distinct btrim(x) x from public.web_catalog_mayorista, unnest(sucursales) x where btrim(x)<>'') s), '[]'::jsonb));
 end $function$;
 
-CREATE OR REPLACE FUNCTION public.get_products_page_mayorista(pw text, p_page integer DEFAULT 1, p_size integer DEFAULT 24, p_search text DEFAULT NULL::text, p_marca text DEFAULT NULL::text, p_grupo text DEFAULT NULL::text, p_sucursales text[] DEFAULT NULL::text[], p_excluir_subgrupos text[] DEFAULT NULL::text[])
+CREATE OR REPLACE FUNCTION public.get_products_page_mayorista(pw text, p_page integer DEFAULT 1, p_size integer DEFAULT 24, p_search text DEFAULT NULL::text, p_marca text DEFAULT NULL::text, p_grupo text DEFAULT NULL::text, p_sucursales text[] DEFAULT NULL::text[], p_excluir_subgrupos text[] DEFAULT NULL::text[], p_orden text DEFAULT 'vendidos'::text)
  RETURNS jsonb
  LANGUAGE plpgsql
  STABLE SECURITY DEFINER
@@ -725,6 +727,7 @@ declare
     where btrim(x) <> '');
   v_exc text[] := array(
     select distinct lower(btrim(x)) from unnest(coalesce(p_excluir_subgrupos, '{}'::text[])) x where btrim(x) <> '');
+  v_nuevos boolean := lower(btrim(coalesce(p_orden,''))) = 'nuevos';
   v_total int; v_items jsonb; v_upd timestamptz;
 begin
   if not public.catalog_mode_pw_ok_('api_mayorista', pw) then
@@ -739,19 +742,35 @@ begin
     and (cardinality(v_exc) = 0 or w.subgrupo is null or lower(btrim(w.subgrupo)) <> all(v_exc))
     and not exists (select 1 from unnest(v_terms) t where position(t in w.search) = 0);
 
-  select coalesce(jsonb_agg(case when cardinality(v_sucs) > 0 then public._web_restrict(x.data, v_sucs) else x.data end order by x.rn), '[]'::jsonb)
-    into v_items
-  from (
-    select w.data, row_number() over (order by w.q_mas_vendio desc nulls last, w.nm_produto, w.cod_fabrica) rn
-    from public.web_catalog_mayorista w
-    where (p_marca is null or p_marca = '' or lower(btrim(w.marca)) = lower(btrim(p_marca)))
-      and (p_grupo is null or p_grupo = '' or lower(btrim(w.grupo)) = lower(btrim(p_grupo)))
-      and (cardinality(v_sucs) = 0 or exists (select 1 from unnest(w.sucursales) x where lower(btrim(x)) = any(v_sucs)))
-      and (cardinality(v_exc) = 0 or w.subgrupo is null or lower(btrim(w.subgrupo)) <> all(v_exc))
-      and not exists (select 1 from unnest(v_terms) t where position(t in w.search) = 0)
-    order by w.q_mas_vendio desc nulls last, w.nm_produto, w.cod_fabrica
-    limit v_size offset (v_page-1)*v_size
-  ) x;
+  if v_nuevos then
+    select coalesce(jsonb_agg(case when cardinality(v_sucs) > 0 then public._web_restrict(x.data, v_sucs) else x.data end order by x.rn), '[]'::jsonb)
+      into v_items
+    from (
+      select w.data, row_number() over (order by w.id desc, w.cod_fabrica) rn
+      from public.web_catalog_mayorista w
+      where (p_marca is null or p_marca = '' or lower(btrim(w.marca)) = lower(btrim(p_marca)))
+        and (p_grupo is null or p_grupo = '' or lower(btrim(w.grupo)) = lower(btrim(p_grupo)))
+        and (cardinality(v_sucs) = 0 or exists (select 1 from unnest(w.sucursales) x where lower(btrim(x)) = any(v_sucs)))
+        and (cardinality(v_exc) = 0 or w.subgrupo is null or lower(btrim(w.subgrupo)) <> all(v_exc))
+        and not exists (select 1 from unnest(v_terms) t where position(t in w.search) = 0)
+      order by w.id desc, w.cod_fabrica
+      limit v_size offset (v_page-1)*v_size
+    ) x;
+  else
+    select coalesce(jsonb_agg(case when cardinality(v_sucs) > 0 then public._web_restrict(x.data, v_sucs) else x.data end order by x.rn), '[]'::jsonb)
+      into v_items
+    from (
+      select w.data, row_number() over (order by w.q_mas_vendio desc nulls last, w.nm_produto, w.cod_fabrica) rn
+      from public.web_catalog_mayorista w
+      where (p_marca is null or p_marca = '' or lower(btrim(w.marca)) = lower(btrim(p_marca)))
+        and (p_grupo is null or p_grupo = '' or lower(btrim(w.grupo)) = lower(btrim(p_grupo)))
+        and (cardinality(v_sucs) = 0 or exists (select 1 from unnest(w.sucursales) x where lower(btrim(x)) = any(v_sucs)))
+        and (cardinality(v_exc) = 0 or w.subgrupo is null or lower(btrim(w.subgrupo)) <> all(v_exc))
+        and not exists (select 1 from unnest(v_terms) t where position(t in w.search) = 0)
+      order by w.q_mas_vendio desc nulls last, w.nm_produto, w.cod_fabrica
+      limit v_size offset (v_page-1)*v_size
+    ) x;
+  end if;
 
   return jsonb_build_object('page', v_page, 'size', v_size, 'total', v_total,
     'total_pages', greatest(ceil(v_total::numeric / v_size)::int, 1),
@@ -764,6 +783,6 @@ end $function$;
 revoke all on function public.refresh_web_catalog_mayorista(jsonb,timestamptz) from public, anon, authenticated;
 revoke all on function public.trg_refresh_web_catalog_mayorista() from public, anon, authenticated;
 revoke all on function public.get_products_filters_mayorista(text) from public;
-revoke all on function public.get_products_page_mayorista(text,int,int,text,text,text,text[],text[]) from public;
+revoke all on function public.get_products_page_mayorista(text,int,int,text,text,text,text[],text[],text) from public;
 grant execute on function public.get_products_filters_mayorista(text) to anon, authenticated;
-grant execute on function public.get_products_page_mayorista(text,int,int,text,text,text,text[],text[]) to anon, authenticated;
+grant execute on function public.get_products_page_mayorista(text,int,int,text,text,text,text[],text[],text) to anon, authenticated;

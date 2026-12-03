@@ -17,13 +17,14 @@ Se llama con `POST` a `{URL}/rest/v1/rpc/<funcion>`, con body JSON y `Content-Ty
 | `pw` | **Obligatorio.** Contraseña |
 | `p_page` | Número de página, desde 1 (default 1) |
 | `p_size` | Productos por página (default 24, máximo 100) |
-| `p_search` | Texto: busca por nombre, código y marca; ignora acentos y mayúsculas; todas las palabras tienen que coincidir |
+| `p_search` | Texto: busca por nombre, código, marca y subgrupo; ignora acentos y mayúsculas. Todas las palabras tienen que coincidir, pero cada una puede estar en cualquiera de esos cuatro campos. Ej.: `"sandalia klin"` encuentra la marca KLIN del subgrupo SANDALIA COMFORT aunque "sandalia" no esté en el nombre |
 | `p_marca` | Filtro exacto por marca |
 | `p_grupo` | Filtro exacto por grupo |
 | `p_sucursales` | Opcional. Lista con una o las dos: `["LA COSTA S.R.L."]`, `["ON BRAND&TRADE"]`. Sin esto vienen las dos. Recalcula los stocks solo con esas |
 | `p_excluir_subgrupos` | Lista de subgrupos a excluir. Los valores salen de `get_products_filters_mayorista` |
+| `p_orden` | `"vendidos"` (default) o `"nuevos"`. Con `"nuevos"` ordena por `id` descendente: el `id` más alto es el ingreso más reciente. Cualquier otro valor se trata como `"vendidos"`. Se combina con todos los filtros y con la paginación |
 
-Respuesta: `{ page, size, total, total_pages, updated_at, items: [...] }`. Orden: más vendidos primero.
+Respuesta: `{ page, size, total, total_pages, updated_at, items: [...] }`. Orden por defecto: más vendidos primero.
 
 Cada item:
 
