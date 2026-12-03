@@ -22,9 +22,9 @@ Se llama con `POST` a `{URL}/rest/v1/rpc/<funcion>`, con body JSON y `Content-Ty
 | `p_grupo` | Filtro exacto por grupo |
 | `p_sucursales` | Opcional. Lista con una o las dos: `["LA COSTA S.R.L."]`, `["ON BRAND&TRADE"]`. Sin esto vienen las dos. Recalcula los stocks solo con esas |
 | `p_excluir_subgrupos` | Lista de subgrupos a excluir. Los valores salen de `get_products_filters_mayorista` |
-| `p_orden` | `"vendidos"` (default) o `"nuevos"`. Con `"nuevos"` ordena por `id` descendente: el `id` más alto es el ingreso más reciente. Cualquier otro valor se trata como `"vendidos"`. Se combina con todos los filtros y con la paginación |
+| `p_orden` | Orden de los resultados. `"vendidos"` (default): más vendidos primero. `"nuevos"`: `id` descendente (el `id` más alto es el ingreso más reciente). `"precio_asc"` / `"precio_desc"`: por `precioMayorista` (el precio normal, sin promo) de menor a mayor o de mayor a menor; desempate por `id` descendente; los productos con precio nulo o 0 van siempre al final. Cualquier otro valor se trata como `"vendidos"`. Se combina con todos los filtros y con la paginación |
 
-Respuesta: `{ page, size, total, total_pages, updated_at, items: [...] }`. Orden por defecto: más vendidos primero.
+Respuesta: `{ page, size, total, total_pages, updated_at, items: [...] }`. Orden por defecto: más vendidos primero (ver `p_orden`).
 
 Cada item:
 

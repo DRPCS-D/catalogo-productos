@@ -584,7 +584,10 @@ create table if not exists public.web_catalog_mayorista (
   updated_at timestamptz not null default now(),
   sucursales text[] not null default '{}',
   subgrupo text generated always as (data ->> 'subgrupo') stored,
-  id bigint generated always as ((data ->> 'id')::bigint) stored
+  id bigint generated always as ((data ->> 'id')::bigint) stored,
+  precio numeric generated always as (
+    case when jsonb_typeof(data -> 'precioMayorista') = 'number' then (data ->> 'precioMayorista')::numeric end
+  ) stored
 );
 create index if not exists web_catalog_mayorista_id_idx on public.web_catalog_mayorista (id desc, cod_fabrica);
 create index if not exists web_catalog_mayorista_orden_idx on public.web_catalog_mayorista (q_mas_vendio desc nulls last, nm_produto);
@@ -728,6 +731,7 @@ declare
   v_exc text[] := array(
     select distinct lower(btrim(x)) from unnest(coalesce(p_excluir_subgrupos, '{}'::text[])) x where btrim(x) <> '');
   v_nuevos boolean := lower(btrim(coalesce(p_orden,''))) = 'nuevos';
+  v_precio text := case lower(btrim(coalesce(p_orden,''))) when 'precio_asc' then 'asc' when 'precio_desc' then 'desc' end;
   v_total int; v_items jsonb; v_upd timestamptz;
 begin
   if not public.catalog_mode_pw_ok_('api_mayorista', pw) then
@@ -742,7 +746,21 @@ begin
     and (cardinality(v_exc) = 0 or w.subgrupo is null or lower(btrim(w.subgrupo)) <> all(v_exc))
     and not exists (select 1 from unnest(v_terms) t where position(t in w.search) = 0);
 
-  if v_nuevos then
+  if v_precio is not null then
+    select coalesce(jsonb_agg(case when cardinality(v_sucs) > 0 then public._web_restrict(x.data, v_sucs) else x.data end order by x.rn), '[]'::jsonb)
+      into v_items
+    from (
+      select w.data, row_number() over (order by (case when coalesce(w.precio,0) > 0 then 0 else 1 end), (case when v_precio = 'asc' then w.precio end) asc, (case when v_precio = 'desc' then w.precio end) desc, w.id desc, w.cod_fabrica) rn
+      from public.web_catalog_mayorista w
+      where (p_marca is null or p_marca = '' or lower(btrim(w.marca)) = lower(btrim(p_marca)))
+        and (p_grupo is null or p_grupo = '' or lower(btrim(w.grupo)) = lower(btrim(p_grupo)))
+        and (cardinality(v_sucs) = 0 or exists (select 1 from unnest(w.sucursales) x where lower(btrim(x)) = any(v_sucs)))
+        and (cardinality(v_exc) = 0 or w.subgrupo is null or lower(btrim(w.subgrupo)) <> all(v_exc))
+        and not exists (select 1 from unnest(v_terms) t where position(t in w.search) = 0)
+      order by (case when coalesce(w.precio,0) > 0 then 0 else 1 end), (case when v_precio = 'asc' then w.precio end) asc, (case when v_precio = 'desc' then w.precio end) desc, w.id desc, w.cod_fabrica
+      limit v_size offset (v_page-1)*v_size
+    ) x;
+  elsif v_nuevos then
     select coalesce(jsonb_agg(case when cardinality(v_sucs) > 0 then public._web_restrict(x.data, v_sucs) else x.data end order by x.rn), '[]'::jsonb)
       into v_items
     from (
