@@ -470,6 +470,19 @@
       </label>
       <button class="btn-excel-side" id="btn-excel" onclick="exportExcelFromSwitch_()" title="Exportar a Excel (CSV) el filtro actual">Exportar Excel</button>
     </div>
+
+    <div class="export-modal-section export-brand-block" id="brand-pdf-section" style="display:none">
+      <div class="export-modal-section-title">Catálogo por marca</div>
+      <div class="export-brand-note">Independiente de los filtros: descarga el catálogo completo de la marca, con la configuración del servidor.</div>
+      <div class="brand-combo">
+        <input type="text" id="brand-pdf-select" class="export-select" placeholder="Buscar marca…" autocomplete="off" oninput="filterBrandList_()" onfocus="filterBrandList_()">
+        <button type="button" class="brand-clear" id="brand-pdf-clear" onclick="clearBrandInput_()" aria-label="Borrar marca" title="Borrar" style="display:none">&times;</button>
+        <div id="brand-pdf-list" class="brand-list" style="display:none"></div>
+      </div>
+      <div class="export-buttons-row" style="grid-template-columns:1fr">
+        <button class="btn-pdf-side" id="btn-brand-pdf" onclick="downloadBrandPdf_()" title="Descarga el catálogo PDF completo de la marca elegida">Descargar catálogo</button>
+      </div>
+    </div>
   </div>
 </div>
 

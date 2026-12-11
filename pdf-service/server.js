@@ -960,6 +960,56 @@ async function handlePdf(params, req, res) {
 app.get("/pdf",  function(req, res) { handlePdf(req.query, req, res); });
 app.post("/pdf", function(req, res) { handlePdf(req.body,  req, res); });
 
+// /pdf/marca — botón "Catálogo por marca" de la app (modo mayorista): mismo
+// PDF que el bot de WhatsApp (config del panel /admin: sucursales, foto, stock
+// mínimo, colecciones, orden, formato), pero devuelto como archivo para que el
+// navegador lo descargue. Comparte la caché de 30 min por marca con /pdf. No
+// aplica la lista de marcas del panel: la app ya ofrece solo las marcas
+// habilitadas en su modo.
+app.post("/pdf/marca", async function(req, res) {
+  const brand = String((req.body || {}).brand || "").trim();
+  if (!brand || brand.length > 80) return res.status(400).json({ error: "brand requerida" });
+
+  const safe = brand.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "catalogo";
+  const filename = safe + "-" + new Date().toISOString().slice(0, 10) + ".pdf";
+
+  try {
+    let pdf;
+    const cached = getCachedPdf(brand);
+    if (cached) {
+      console.log("[cache hit /pdf/marca]", brand);
+      pdf = fs.readFileSync(cached.filePath);
+    } else {
+      const url = buildCatalogUrl(brand);
+      const runJob = function() {
+        return enqueueJob(function() { return generatePdf(url, ".product-card", 8000, true, brand); });
+      };
+      try {
+        pdf = await runJob();
+      } catch (firstErr) {
+        if (firstErr.code !== "CATALOG_NOT_READY") throw firstErr;
+        console.warn("[retry] catálogo no listo, reintentando una vez:", brand);
+        pdf = await runJob();
+      }
+      const filePath = path.join(TMP_DIR, crypto.randomUUID() + ".pdf");
+      fs.writeFileSync(filePath, pdf);
+      setCachedPdf(brand, filePath);
+    }
+    res.set({
+      "Content-Type": "application/pdf",
+      "Content-Disposition": "attachment; filename=\"" + filename + "\"",
+      "Content-Length": pdf.length,
+      "Access-Control-Expose-Headers": "Content-Disposition"
+    });
+    res.end(pdf);
+  } catch (err) {
+    if (err.code === "NO_BRAND") return res.status(404).json({ error: "no_brand" });
+    if (err.code === "NO_STOCK") return res.status(422).json({ error: "no_stock" });
+    console.error("PDF marca error:", err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // /pdf/normal — botón "Normal" del catálogo web: recibe los filtros de la
 // sesión del usuario tal cual y devuelve el PDF ya armado (sin diálogo de
 // impresión). No usa caché ni whitelist de marcas — es 1 a 1 con lo que el

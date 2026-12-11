@@ -1047,8 +1047,8 @@ function updateSyncWarningIcon_() {
    Bumpear APP_VERSION en cada deploy notable.
    El sw.js debe mantener su CACHE_VERSION sincronizado para invalidar
    el shell cacheado en clientes existentes. */
-var APP_VERSION  = '1.41.0';
-var APP_BUILD    = '2026-11-11';
+var APP_VERSION  = '1.42.0';
+var APP_BUILD    = '2026-12-11';
 
 function renderAppVersion_() {
   var el = document.getElementById('app-version');
@@ -2728,7 +2728,148 @@ function closeShortcuts_() {
 }
 
 function openExportModal_() {
+  fillBrandPdfSection_();
   document.getElementById('export-modal-overlay').classList.add('open');
+}
+
+// "Catálogo por marca": solo en modo mayorista. La lista sale de products,
+// que ya excluye las marcas deshabilitadas del modo (applyExcludedBrands_).
+function fillBrandPdfSection_() {
+  var sec = document.getElementById('brand-pdf-section');
+  if (!sec) return;
+  if (window.PAGE_MODE !== 'mayorista') { sec.style.display = 'none'; return; }
+  var seen = {};
+  products.forEach(function (p) { if (p.marca) seen[p.marca] = true; });
+  var brands = Object.keys(seen).sort(function (a, b) { return a.localeCompare(b, 'es'); });
+  window.brandPdfNames_ = brands;
+  var inp = document.getElementById('brand-pdf-select');
+  if (inp.value && !seen[inp.value]) inp.value = '';
+  document.getElementById('brand-pdf-clear').style.display = inp.value ? '' : 'none';
+  document.getElementById('brand-pdf-list').style.display = 'none';
+  sec.style.display = '';
+}
+
+function normBrand_(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+// Lista propia (el datalist nativo no filtra igual en todos los navegadores).
+function filterBrandList_() {
+  var inp = document.getElementById('brand-pdf-select');
+  document.getElementById('brand-pdf-clear').style.display = inp.value ? '' : 'none';
+  var box = document.getElementById('brand-pdf-list');
+  var q = normBrand_(inp.value).trim();
+  var hits = (window.brandPdfNames_ || []).filter(function (n) {
+    return !q || normBrand_(n).indexOf(q) >= 0;
+  }).slice(0, 60);
+  box.innerHTML = hits.length
+    ? hits.map(function (n) { return '<div data-b="' + escHtml(n) + '">' + escHtml(n) + '</div>'; }).join('')
+    : '<div class="brand-empty">Sin coincidencias</div>';
+  box.style.display = '';
+  positionBrandList_();
+}
+
+// Flotante (position: fixed): no agranda ni deforma el modal. Se abre hacia
+// abajo del campo, o hacia arriba si abajo no hay espacio.
+function positionBrandList_() {
+  var inp = document.getElementById('brand-pdf-select');
+  var box = document.getElementById('brand-pdf-list');
+  var r = inp.getBoundingClientRect();
+  var below = window.innerHeight - r.bottom - 8;
+  var above = r.top - 8;
+  var h = Math.min(180, box.scrollHeight + 2);
+  box.style.left = r.left + 'px';
+  box.style.width = r.width + 'px';
+  if (below >= h || below >= above) {
+    box.style.top = (r.bottom + 2) + 'px'; box.style.bottom = 'auto';
+    box.style.maxHeight = Math.max(80, Math.min(180, below)) + 'px';
+  } else {
+    box.style.bottom = (window.innerHeight - r.top + 2) + 'px'; box.style.top = 'auto';
+    box.style.maxHeight = Math.max(80, Math.min(180, above)) + 'px';
+  }
+}
+
+// Elegir la marca ocurre en 'click' (no en 'mousedown'): si la lista se cerrara
+// al pulsar, el soltar caería sobre el fondo del modal y lo cerraría.
+document.addEventListener('mousedown', function (ev) {
+  var box = document.getElementById('brand-pdf-list');
+  if (!box || box.style.display === 'none') return;
+  if (ev.target.closest && ev.target.closest('#brand-pdf-list')) { ev.preventDefault(); return; }
+  if (ev.target.id !== 'brand-pdf-select') box.style.display = 'none';
+});
+document.addEventListener('click', function (ev) {
+  var item = ev.target.closest && ev.target.closest('#brand-pdf-list [data-b]');
+  if (!item) return;
+  document.getElementById('brand-pdf-select').value = item.getAttribute('data-b');
+  document.getElementById('brand-pdf-list').style.display = 'none';
+  document.getElementById('brand-pdf-clear').style.display = '';
+  ev.stopPropagation();
+}, true);
+
+// Si se hace scroll del modal o cambia el tamaño, la lista flotante se cierra
+// (si no, quedaría descolgada del campo).
+function clearBrandInput_() {
+  var inp = document.getElementById('brand-pdf-select');
+  inp.value = '';
+  inp.focus();
+  filterBrandList_();
+}
+
+function hideBrandList_(ev) {
+  var box = document.getElementById('brand-pdf-list');
+  if (!box || box.style.display === 'none') return;
+  if (ev && ev.target === box) return;
+  box.style.display = 'none';
+}
+document.addEventListener('scroll', hideBrandList_, true);
+window.addEventListener('resize', hideBrandList_);
+
+function downloadBrandPdf_() {
+  var sel = document.getElementById('brand-pdf-select');
+  var btn = document.getElementById('btn-brand-pdf');
+  var typed = normBrand_(sel.value).trim();
+  var names = window.brandPdfNames_ || [];
+  var hits = names.filter(function (n) { return normBrand_(n) === typed; });
+  if (!hits.length && typed) hits = names.filter(function (n) { return normBrand_(n).indexOf(typed) >= 0; });
+  if (!typed || hits.length === 0) { alert('Elegí una marca de la lista.'); return; }
+  if (hits.length > 1) { alert('Hay varias marcas que coinciden (' + hits.slice(0, 5).join(', ') + '). Elegí una de la lista.'); return; }
+  var brand = hits[0];
+  sel.value = brand;
+  var original = btn.innerHTML;
+  btn.innerHTML = '⏳ Generando… (puede tardar 1 min)';
+  btn.disabled = true; sel.disabled = true;
+
+  fetch(PDF_SERVICE_URL + '/pdf/marca', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': 'true' },
+    body: JSON.stringify({ brand: brand })
+  })
+    .then(function (res) {
+      if (!res.ok) {
+        return res.json().catch(function () { return {}; }).then(function (data) {
+          if (data.error === 'no_stock') throw new Error('La marca ' + brand + ' no tiene stock suficiente para armar el catálogo.');
+          if (data.error === 'no_brand') throw new Error('No se encontró la marca ' + brand + ' en el catálogo.');
+          throw new Error(data.error || ('Error del servidor (' + res.status + ')'));
+        });
+      }
+      var cd = res.headers.get('Content-Disposition') || '';
+      var m = /filename="?([^";]+)"?/.exec(cd);
+      var name = m ? m[1] : (brand.replace(/\s+/g, '-') + '.pdf');
+      return res.blob().then(function (blob) { return { blob: blob, name: name }; });
+    })
+    .then(function (r) {
+      var url = URL.createObjectURL(r.blob);
+      var a = document.createElement('a');
+      a.href = url; a.download = r.name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 5000);
+    })
+    .catch(function (err) {
+      alert('No se pudo generar el catálogo: ' + err.message);
+    })
+    .finally(function () {
+      btn.innerHTML = original; btn.disabled = false; sel.disabled = false;
+    });
 }
 function closeExportModal_() {
   document.getElementById('export-modal-overlay').classList.remove('open');
