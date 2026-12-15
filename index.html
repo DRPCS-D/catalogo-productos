@@ -468,6 +468,11 @@
         <span class="export-switch-track"><span class="export-switch-thumb"></span></span>
         <span class="export-switch-label">Solo totales por marca por tienda</span>
       </label>
+      <label class="export-switch" for="excel-prices" id="excel-prices-row" style="display:none">
+        <input type="checkbox" id="excel-prices" onchange="onExcelSwitchChange_('prices')">
+        <span class="export-switch-track"><span class="export-switch-thumb"></span></span>
+        <span class="export-switch-label">Solo código y precios (minorista y mayorista 1)</span>
+      </label>
       <button class="btn-excel-side" id="btn-excel" onclick="exportExcelFromSwitch_()" title="Exportar a Excel (CSV) el filtro actual">Exportar Excel</button>
     </div>
 

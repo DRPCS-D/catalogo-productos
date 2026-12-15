@@ -1047,7 +1047,7 @@ function updateSyncWarningIcon_() {
    Bumpear APP_VERSION en cada deploy notable.
    El sw.js debe mantener su CACHE_VERSION sincronizado para invalidar
    el shell cacheado en clientes existentes. */
-var APP_VERSION  = '1.42.0';
+var APP_VERSION  = '1.43.0';
 var APP_BUILD    = '2026-12-11';
 
 function renderAppVersion_() {
@@ -2735,6 +2735,13 @@ function openExportModal_() {
 // "Catálogo por marca": solo en modo mayorista. La lista sale de products,
 // que ya excluye las marcas deshabilitadas del modo (applyExcludedBrands_).
 function fillBrandPdfSection_() {
+  // Formato Excel "código y precios": solo en modo minorista (?mode=mi)
+  var rowP = document.getElementById('excel-prices-row');
+  if (rowP) {
+    var isMi = window.PAGE_MODE === 'minorista';
+    rowP.style.display = isMi ? '' : 'none';
+    if (!isMi) document.getElementById('excel-prices').checked = false;
+  }
   var sec = document.getElementById('brand-pdf-section');
   if (!sec) return;
   if (window.PAGE_MODE !== 'mayorista') { sec.style.display = 'none'; return; }
@@ -5023,6 +5030,11 @@ function confirmDialog(opts) {
 function exportExcelFromSwitch_() {
   var swGrade  = document.getElementById('excel-with-grade');
   var swMarca  = document.getElementById('excel-totals-marca');
+  var swPrices = document.getElementById('excel-prices');
+  if (swPrices && swPrices.checked && window.PAGE_MODE === 'minorista') {
+    exportToExcelPrices_();
+    return;
+  }
   if (swMarca && swMarca.checked) {
     exportToExcelTotalsByMarca_();
     return;
@@ -5035,10 +5047,92 @@ function exportExcelFromSwitch_() {
  * a "más detalle", el otro a "menos detalle"). Activar uno desactiva el otro.
  */
 function onExcelSwitchChange_(which) {
-  var swGrade = document.getElementById('excel-with-grade');
-  var swMarca = document.getElementById('excel-totals-marca');
-  if (which === 'grade' && swGrade && swGrade.checked && swMarca) swMarca.checked = false;
-  if (which === 'marca' && swMarca && swMarca.checked && swGrade) swGrade.checked = false;
+  var sw = {
+    grade:  document.getElementById('excel-with-grade'),
+    marca:  document.getElementById('excel-totals-marca'),
+    prices: document.getElementById('excel-prices')
+  };
+  if (!sw[which] || !sw[which].checked) return;
+  Object.keys(sw).forEach(function (k) {
+    if (k !== which && sw[k]) sw[k].checked = false;
+  });
+}
+
+/**
+ * Formato "código y precios" (solo modo minorista, ?mode=mi):
+ * 1 fila por producto con codFabrica, precioMinorista y precioMayorista1.
+ * Son los precios base (sin promo). Respeta los mismos filtros que el resto
+ * de las exportaciones: un producto sale si la galería mostraría al menos una
+ * tarjeta de él (colores filtrados, búsqueda, sucursal, stock y foto).
+ */
+function exportToExcelPrices_() {
+  var isFavView   = currentView === 'favorites';
+  var sourceProds = isFavView ? getFavoriteProducts_() : filteredProducts;
+
+  if (!sourceProds || !sourceProds.length) {
+    alert(isFavView
+      ? 'No hay favoritos guardados para exportar.'
+      : 'No hay productos para exportar. Ajustá los filtros.');
+    return;
+  }
+
+  var sucursalActive = !isFavView && effectiveSucursalFilter_().length > 0;
+  var stockActive    = !isFavView && (filterStockMin !== null || filterStockMax !== null);
+  var fotoActive     = !isFavView && (filterFoto !== 'all');
+  var colorActive    = !isFavView && filterColor.length > 0;
+  var qSearch        = isFavView ? '' : normTxt_((searchText || '').trim());
+
+  // Misma regla que renderGallery(): un producto sale si la galería mostraría
+  // al menos una tarjeta (producto × color) de él.
+  function colorPasses(p, c, ctx) {
+    if (colorActive && filterColor.indexOf(c.color) < 0) return false;
+    if (qSearch && !ctx.prodFieldMatched) {
+      if (ctx.colorNameMatched) {
+        if (!c._normColor || c._normColor.indexOf(qSearch) < 0) return false;
+      } else if (!c.gradesArr.some(function (g) { return g._normEan && g._normEan.indexOf(qSearch) >= 0; })) {
+        return false;
+      }
+    }
+    if (sucursalActive && getColorStock(c) <= 0) return false;
+    if (stockActive    && !colorPassesStock_(c)) return false;
+    if (fotoActive     && !colorPassesFoto_(c))  return false;
+    return true;
+  }
+  function priceCell(v) {
+    var n = Number(v);
+    return (isFinite(n) && n > 0) ? Math.round(n) : '';
+  }
+
+  var rows = [['codFabrica', 'precioMinorista', 'precioMayorista1']];
+  sourceProds.forEach(function (p) {
+    var ctx = { prodFieldMatched: true, colorNameMatched: false };
+    if (qSearch) {
+      ctx.prodFieldMatched = [p._normCod, p._normNombre, p._normMarca, p._normGrupo, p._normSubgrupo, p._normColecao]
+        .some(function (v) { return v && v.indexOf(qSearch) >= 0; });
+      ctx.colorNameMatched = !ctx.prodFieldMatched && p.colorsArr.some(function (c) {
+        return c._normColor && c._normColor.indexOf(qSearch) >= 0;
+      });
+    }
+    if (!p.colorsArr.some(function (c) { return colorPasses(p, c, ctx); })) return;
+    rows.push([p.codFabrica, priceCell(p.precioMinorista), priceCell(p.precioMayorista1)]);
+  });
+
+  if (rows.length <= 1) {
+    alert('Los filtros activos no dejan ninguna fila para exportar.');
+    return;
+  }
+
+  var csv  = rows.map(function (r) { return r.map(csvCell_).join(';'); }).join('\r\n');
+  var blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+  var fecha = new Date().toISOString().slice(0, 10);
+  var url = URL.createObjectURL(blob);
+  var a   = document.createElement('a');
+  a.href = url;
+  a.download = 'catalogo-precios-' + fecha + '.csv';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
 }
 
 /**
